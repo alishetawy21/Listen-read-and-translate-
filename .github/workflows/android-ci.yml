@@ -1,93 +1,122 @@
+
 name: LinguaFloat AI Android CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
+    name: Build, Test and Package Android App
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
-      - name: Validate Gradle configuration
+      - name: Verify Environment
         run: |
+          set -euo pipefail
+          java -version
+          gradle --version
           mkdir -p build-logs
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew tasks --no-daemon | tee build-logs/gradle-tasks.log
-          else
-            gradle tasks --no-daemon | tee build-logs/gradle-tasks.log
-          fi
 
-      - name: Run unit and Robolectric tests
+      - name: Generate Debug Keystore
         run: |
-          RUNNER="./gradlew"
-          [ -f ./gradlew ] || RUNNER="gradle"
-          $RUNNER testDebugUnitTest --no-daemon --stacktrace | tee build-logs/unit-tests.log
+          set -euo pipefail
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Validate Gradle Configuration
+        run: |
+          set -o pipefail
+          gradle help --no-daemon --stacktrace \
+            2>&1 | tee build-logs/configuration.log
+
+      - name: Run Unit Tests
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon --stacktrace \
+            2>&1 | tee build-logs/tests.log
 
       - name: Build Debug APK
         run: |
-          RUNNER="./gradlew"
-          [ -f ./gradlew ] || RUNNER="gradle"
-          $RUNNER :app:assembleDebug --no-daemon --stacktrace | tee build-logs/assemble-debug.log
-          test -f app/build/outputs/apk/debug/app-debug.apk
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace \
+            2>&1 | tee build-logs/debug-build.log
+          test -s app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Build Signed Release APK (when signing secrets are configured)
+      - name: Build Signed Release APK
         if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/release-upload-key.jks
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
-          RUNNER="./gradlew"
-          [ -f ./gradlew ] || RUNNER="gradle"
-          $RUNNER :app:assembleRelease --no-daemon --stacktrace | tee build-logs/assemble-release.log
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          gradle :app:assembleRelease --no-daemon --stacktrace \
+            2>&1 | tee build-logs/release-build.log
+          test -s app/build/outputs/apk/release/app-release.apk
           rm -f "$KEYSTORE_PATH"
-          test -f app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v6
         with:
           name: linguafloat-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload Release APK Artifact
+      - name: Upload Release APK
         if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linguafloat-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+          retention-days: 30
 
-      - name: Upload Build and Test Logs
+      - name: Upload Build Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: android-ci-logs
+          name: linguafloat-ci-reports
           path: |
             build-logs/
-            **/build/reports/tests/
+            **/build/reports/
           if-no-files-found: warn
+          retention-days: 14
