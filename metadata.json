@@ -1,0 +1,6 @@
+{
+  "name": "LinguaFloat AI",
+  "description": "Bilingual Arabic and British English learning assistant with floating overlay, translation, TTS, PDF reader, and speech practice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
