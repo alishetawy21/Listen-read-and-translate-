@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 60
 
     env:
-      JAVA_VERSION: '17'
+      JAVA_VERSION: '21'
       GRADLE_VERSION: '9.3.1'
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -32,15 +32,14 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v5
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
-      # Disable the obsolete default "tools" SDK package.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: ''
           accept-android-sdk-licenses: 'true'
@@ -55,7 +54,6 @@ jobs:
             "build-tools;36.0.0"
 
           sdkmanager --list_installed
-
           mkdir -p build-logs
 
       - name: Set up Gradle
@@ -72,6 +70,9 @@ jobs:
           gradle --version
           adb version
 
+          JAVA_MAJOR="$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)"
+          test "$JAVA_MAJOR" -ge 21
+
       - name: Validate Android project structure
         run: |
           set -euo pipefail
@@ -81,7 +82,7 @@ jobs:
           test -f app/build.gradle.kts
           test -f gradle/wrapper/gradle-wrapper.properties
 
-          echo "Project structure verified."
+          echo "Android project structure verified."
 
       - name: Generate debug keystore
         run: |
@@ -106,7 +107,7 @@ jobs:
             --stacktrace \
             2>&1 | tee build-logs/configuration.log
 
-      - name: Run unit tests
+      - name: Run all Android unit tests
         run: |
           set -o pipefail
 
@@ -138,7 +139,7 @@ jobs:
           file "$APK"
           sha256sum "$APK" | tee build-logs/apk-sha256.txt
 
-          echo "Debug APK successfully generated."
+          echo "Debug APK successfully generated and verified."
 
       - name: Build signed Release APK
         id: release_build
