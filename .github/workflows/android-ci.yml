@@ -1,5 +1,5 @@
 
-name: LinguaFloat AI Android CI
+name: LinguaFloat AI - Professional Android CI
 
 on:
   push:
@@ -12,43 +12,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.workflow }}-${{ github.ref }}
+  group: linguafloat-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-test:
-    name: Build, Test and Package Android App
+    name: Build, Test and Package Android
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+
+    env:
+      JAVA_VERSION: '17'
+      GRADLE_VERSION: '9.3.1'
 
     steps:
-      - name: Checkout
+      # 1. Checkout repository
+      - name: Checkout source code
         uses: actions/checkout@v5
 
+      # 2. Java setup
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle 9.3.1
+      # 4. Install Android SDK components
+      - name: Install Android SDK components
+        run: |
+          set -euo pipefail
+          sdkmanager --licenses
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      # 5. Gradle setup
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
+          cache-cleanup: on-success
 
-      - name: Verify Environment
+      # 6. Environment verification
+      - name: Verify build environment
         run: |
           set -euo pipefail
           java -version
           gradle --version
+          adb version
           mkdir -p build-logs
 
-      - name: Generate Debug Keystore
+      # 7. Validate project structure
+      - name: Validate Android project
         run: |
           set -euo pipefail
+
+          test -f settings.gradle.kts
+          test -f gradle/libs.versions.toml
+          test -f app/build.gradle.kts
+          test -f gradle/wrapper/gradle-wrapper.properties
+
+          echo "Android project structure verified."
+
+      # 8. Create debug signing key
+      - name: Generate debug keystore
+        run: |
+          set -euo pipefail
+
           keytool -genkeypair -v \
             -keystore debug.keystore \
             -storepass android \
@@ -59,27 +94,53 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Validate Gradle Configuration
+      # 9. Gradle configuration validation
+      - name: Validate Gradle configuration
         run: |
           set -o pipefail
           gradle help --no-daemon --stacktrace \
             2>&1 | tee build-logs/configuration.log
 
-      - name: Run Unit Tests
+      # 10. Run unit tests
+      - name: Run unit tests
         run: |
           set -o pipefail
           gradle testDebugUnitTest --no-daemon --stacktrace \
             2>&1 | tee build-logs/tests.log
 
+      # 11. Build Debug APK
       - name: Build Debug APK
         run: |
           set -o pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace \
+
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --stacktrace \
             2>&1 | tee build-logs/debug-build.log
+
           test -s app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Build Signed Release APK
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+      # 12. Verify APK
+      - name: Verify generated APK
+        run: |
+          set -euo pipefail
+
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          test -s "$APK"
+          file "$APK"
+          sha256sum "$APK" | tee build-logs/apk-sha256.txt
+
+          echo "Debug APK successfully generated."
+
+      # 13. Optional signed release build
+      - name: Build signed Release APK
+        if: >-
+          ${{
+            env.KEYSTORE_BASE64 != '' &&
+            env.STORE_PASSWORD != '' &&
+            env.KEY_PASSWORD != ''
+          }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -87,12 +148,22 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/release-upload-key.jks
         run: |
           set -euo pipefail
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
-          gradle :app:assembleRelease --no-daemon --stacktrace \
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE_PATH"
+
+          test -s "$KEYSTORE_PATH"
+
+          gradle :app:assembleRelease \
+            --no-daemon \
+            --stacktrace \
             2>&1 | tee build-logs/release-build.log
+
           test -s app/build/outputs/apk/release/app-release.apk
+
           rm -f "$KEYSTORE_PATH"
 
+      # 14. Upload Debug APK
       - name: Upload Debug APK
         uses: actions/upload-artifact@v6
         with:
@@ -101,8 +172,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # 15. Upload Release APK
       - name: Upload Release APK
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        if: >-
+          ${{
+            env.KEYSTORE_BASE64 != '' &&
+            env.STORE_PASSWORD != '' &&
+            env.KEY_PASSWORD != ''
+          }}
         uses: actions/upload-artifact@v6
         with:
           name: linguafloat-release-apk
@@ -110,11 +187,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Build Reports
+      # 16. Upload reports
+      - name: Upload build reports and logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: linguafloat-ci-reports
+          name: linguafloat-build-reports
           path: |
             build-logs/
             **/build/reports/
